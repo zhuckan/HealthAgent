@@ -1,23 +1,29 @@
 import asyncio
 import json
 import logging
-from datetime import datetime
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import Command
-from aiogram.types import Message, ReplyKeyboardMarkup, KeyboardButton
+from aiogram.types import KeyboardButton, Message, ReplyKeyboardMarkup
 
 from config import settings
-from core.database import init_db, get_conn
-from core.parser import parse_message
+from core import prompts
+from core.context_builder import build_context, format_semantic_context
+from core.database import get_conn, init_db
 from core.food_lookup import lookup_food
-from core.nutrition import calculate_meal
-from core.context_builder import build_context
-from core.guardrails import detect_ed_signals, validate_weight, safe_ed_response
+from core.formatters import format_meal_plan
+from core.guardrails import detect_ed_signals, safe_ed_response, validate_weight
 from core.llm_client import generate_text
 from core.meal_planner import generate_meal_plan
-from core.formatters import format_meal_plan
-from core import prompts
+from core.nutrition import calculate_meal
+from core.parser import parse_message
+from core.rag_memory import (
+    init_rag,
+    save_chat,
+    save_food_entry,
+    save_meal_plan,
+    save_weight_entry,
+)
 
 logging.basicConfig(level=logging.INFO)
 
@@ -49,8 +55,8 @@ async def ask_llm(prompt: str, label: str = "bot") -> str:
         text, _ = await asyncio.to_thread(generate_text, prompt, label)
         return text
     except Exception as e:
-        logging.error("LLM error: %s", e)
-        return "Не смог сгенерировать ответ. Попробуй ещё раз."
+        logging.error("LLM error in %s: %s", label, e)
+        return ""
 
 
 @dp.message(Command("start"))
@@ -59,6 +65,18 @@ async def cmd_start(message: Message):
     await message.answer(
         "Привет! Я твой помощник по весу и питанию.\n"
         "Жми кнопку, чтобы записать данные.",
+        reply_markup=KEYBOARD,
+    )
+
+
+@dp.message(Command("help"))
+async def cmd_help(message: Message):
+    await message.answer(
+        "Как пользоваться:\n\n"
+        "Утренний вес — взвесься утром натощак и запиши.\n"
+        "Завтрак / Обед / Ужин — что и сколько съел, с граммами и брендом.\n"
+        "Вечерний вес — опционально, помогает понять колебания.\n"
+        "Меню на 3 дня — соберу рацион под твою цель.",
         reply_markup=KEYBOARD,
     )
 
@@ -104,8 +122,8 @@ async def btn_menu(message: Message):
         await message.answer("Не получилось собрать меню. Попробуй ещё раз.")
         return
 
-    text = format_meal_plan(plan)
-    await message.answer(text)
+    await asyncio.to_thread(save_meal_plan, plan, "shown")
+    await message.answer(format_meal_plan(plan))
 
 
 @dp.message(F.text)
@@ -115,30 +133,56 @@ async def handle_text(message: Message):
     text = message.text.strip()
 
     if detect_ed_signals(text):
-        await message.answer(safe_ed_response())
+        reply = safe_ed_response()
+        await message.answer(reply)
+        await asyncio.to_thread(save_chat, text, reply)
         user_state[uid] = None
         return
 
+    # --- Вес ---
     if state in ("morning_weight", "evening_weight"):
         parsed = parse_message(text)
         if parsed["type"] != "weight":
-            await message.answer("Не увидел вес. Напиши, пожалуйста, например: «13.12.2026 8:30 вес 57.0»")
-            return
+            try:
+                parsed = {
+                    "type": "weight",
+                    "date": parsed.get("date"),
+                    "time": parsed.get("time"),
+                    "weight_kg": float(text.replace(",", ".").split()[0]),
+                    "period": "morning",
+                }
+            except (ValueError, IndexError):
+                await message.answer(
+                    "Не увидел вес. Напиши, пожалуйста, например: «13.12.2026 8:30 вес 57.0»"
+                )
+                return
+
         w = parsed["weight_kg"]
         ok, err = validate_weight(w)
         if not ok:
             await message.answer(err)
             return
+
         period = "morning" if state == "morning_weight" else "evening"
         conn = get_conn()
         conn.execute(
             "INSERT INTO weight_log (date, time, weight_kg, period) VALUES (?, ?, ?, ?)",
             (parsed["date"], parsed["time"], w, period),
         )
-        conn.commit(); conn.close()
+        conn.commit()
+        conn.close()
 
         profile = load_profile()
-        ctx = build_context(profile)
+        ctx = build_context(profile, semantic_query=f"вес {w} кг {period}")
+
+        await asyncio.to_thread(
+            save_weight_entry, parsed["date"], parsed["time"], w, period, {
+                "ema7": ctx["ema7"], "ema14": ctx["ema14"],
+                "trend": ctx["trend_per_week"],
+            },
+        )
+
+        semantic = format_semantic_context(ctx)
         prompt = prompts.REPLY_WEIGHT.format(
             start_weight=profile["start_weight_kg"],
             target_weight=profile["target_weight_kg"],
@@ -153,11 +197,21 @@ async def handle_text(message: Message):
             target_kcal=profile["target_kcal"],
             period="утренний" if period == "morning" else "вечерний",
         )
+        prompt = prompt + "\n\nПАМЯТЬ О ПОХОЖИХ СИТУАЦИЯХ:\n" + semantic
+
         reply = await ask_llm(prompt, label="weight_reply")
+        fallback = (
+            f"Записал вес {w} кг ({'утро' if period == 'morning' else 'вечер'}), "
+            f"{parsed['date']} {parsed['time']}."
+        )
+        reply = fallback if not reply else fallback + "\n\n" + reply
+
         await message.answer(reply)
+        await asyncio.to_thread(save_chat, text, reply)
         user_state[uid] = None
         return
 
+    # --- Еда ---
     if state and state.startswith("food:"):
         slot = state.split(":")[1]
         parsed = parse_message(text, default_slot=slot)
@@ -187,20 +241,34 @@ async def handle_text(message: Message):
             return
 
         meal = calculate_meal(foods, grams_list)
+        items_for_db = [
+            {"name": f["name"], "brand": f.get("brand"), "grams": g}
+            for f, g in zip(foods, grams_list)
+        ]
+
         conn = get_conn()
         conn.execute(
-            """INSERT INTO food_log (date, time, slot, items_json, kcal, protein, fat, carbs, fiber)
+            """INSERT INTO food_log
+               (date, time, slot, items_json, kcal, protein, fat, carbs, fiber)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (parsed["date"], parsed["time"], slot,
-             json.dumps([{"name": f["name"], "brand": f.get("brand"), "grams": g}
-                         for f, g in zip(foods, grams_list)]),
-             meal["kcal"], meal["protein"], meal["fat"], meal["carbs"], meal["fiber"]),
+            (
+                parsed["date"], parsed["time"], slot,
+                json.dumps(items_for_db),
+                meal["kcal"], meal["protein"], meal["fat"], meal["carbs"], meal["fiber"],
+            ),
         )
-        conn.commit(); conn.close()
+        conn.commit()
+        conn.close()
 
         profile = load_profile()
-        ctx = build_context(profile, slot=slot)
         items_summary = ", ".join(f"{f['name']} {g}г" for f, g in zip(foods, grams_list))
+        ctx = build_context(profile, slot=slot, semantic_query=items_summary)
+
+        await asyncio.to_thread(
+            save_food_entry, parsed["date"], parsed["time"], slot, items_for_db, meal,
+        )
+
+        semantic = format_semantic_context(ctx)
         prompt = prompts.REPLY_FOOD.format(
             target_kcal=profile["target_kcal"],
             target_protein=profile["target_protein_g"],
@@ -217,8 +285,18 @@ async def handle_text(message: Message):
             meal_fat=meal["fat"],
             meal_carbs=meal["carbs"],
         )
+        prompt = prompt + "\n\nПАМЯТЬ О ПОХОЖИХ БЛЮДАХ:\n" + semantic
+
         reply = await ask_llm(prompt, label="food_reply")
+        fallback = (
+            f"Записал {SLOT_RU.get(slot, slot)}: {items_summary}.\n"
+            f"Итого: +{meal['kcal']:.0f} ккал, Б {meal['protein']:.0f}, "
+            f"Ж {meal['fat']:.0f}, У {meal['carbs']:.0f}."
+        )
+        reply = fallback if not reply else fallback + "\n\n" + reply
+
         await message.answer(reply)
+        await asyncio.to_thread(save_chat, text, reply)
         user_state[uid] = None
         return
 
@@ -227,6 +305,7 @@ async def handle_text(message: Message):
 
 async def main():
     init_db()
+    init_rag()
     await dp.start_polling(bot)
 
 

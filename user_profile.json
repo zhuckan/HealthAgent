@@ -18,11 +18,11 @@
   "budget": "middle",
   "timezone": "Europe/Moscow",
   "coach_tone": "warm",
-  "bmr": 1285,
-  "tdee_estimate": 1992,
-  "tdee_adaptive": 1992,
-  "target_kcal": 1633,
+  "bmr": 1280.3,
+  "tdee_estimate": 1984.4,
+  "tdee_adaptive": 1984.4,
+  "target_kcal": 1627,
   "target_protein_g": 102.6,
   "target_fat_g": 45.6,
-  "target_carbs_g": 177.4
+  "target_carbs_g": 201.6
 }

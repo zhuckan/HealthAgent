@@ -1,10 +1,14 @@
-"""Gemini-клиент с fallback primary → fallback → lite и circuit breaker."""
+"""Gemini-клиент: primary -> fallback -> fallback_lite + circuit breaker."""
 import logging
+import time
 from typing import Tuple
 
 import google.generativeai as genai
 from tenacity import (
-    retry, retry_if_exception, stop_after_attempt, wait_exponential_jitter,
+    retry,
+    retry_if_exception,
+    stop_after_attempt,
+    wait_exponential_jitter,
 )
 
 from config import settings
@@ -13,10 +17,14 @@ logger = logging.getLogger(__name__)
 
 genai.configure(api_key=settings.GEMINI_API_KEY)
 
-# Транзиентные ошибки, при которых имеет смысл retry/fallback
 _TRANSIENT_NAMES = {
-    "ResourceExhausted", "ServiceUnavailable", "DeadlineExceeded",
-    "TimeoutError", "ConnectionError", "ReadTimeout", "APIError",
+    "ResourceExhausted",
+    "ServiceUnavailable",
+    "DeadlineExceeded",
+    "TimeoutError",
+    "ConnectionError",
+    "ReadTimeout",
+    "APIError",
 }
 
 _circuit_failures = 0
@@ -25,6 +33,21 @@ _circuit_open_until = 0.0
 
 def _is_transient(exc: BaseException) -> bool:
     return exc.__class__.__name__ in _TRANSIENT_NAMES
+
+
+def _invoke_model(model_name: str, prompt: str) -> str:
+    """Единая точка вызова Gemini с настройками из settings."""
+    model = genai.GenerativeModel(model_name)
+    cfg = genai.types.GenerationConfig(
+        temperature=settings.LLM_TEMPERATURE,
+        max_output_tokens=settings.LLM_MAX_OUTPUT_TOKENS,
+    )
+    resp = model.generate_content(
+        prompt,
+        generation_config=cfg,
+        request_options={"timeout": settings.LLM_TIMEOUT_SECONDS},
+    )
+    return resp.text.strip()
 
 
 @retry(
@@ -37,9 +60,7 @@ def _is_transient(exc: BaseException) -> bool:
     reraise=True,
 )
 def _invoke_primary(prompt: str) -> str:
-    model = genai.GenerativeModel(settings.GEMINI_PRIMARY_MODEL)
-    resp = model.generate_content(prompt)
-    return resp.text.strip()
+    return _invoke_model(settings.GEMINI_PRIMARY_MODEL, prompt)
 
 
 @retry(
@@ -52,16 +73,13 @@ def _invoke_primary(prompt: str) -> str:
     reraise=True,
 )
 def _invoke_fallback(prompt: str, model_name: str) -> str:
-    model = genai.GenerativeModel(model_name)
-    resp = model.generate_content(prompt)
-    return resp.text.strip()
+    return _invoke_model(model_name, prompt)
 
 
 def generate_text(prompt: str, label: str = "llm") -> Tuple[str, str]:
-    """Возвращает (текст, имя_модели). Пробует primary → fallback → lite."""
+    """Возвращает (текст, имя_модели). Пробует primary -> fallback -> fallback_lite."""
     global _circuit_failures, _circuit_open_until
 
-    import time
     if time.monotonic() < _circuit_open_until:
         logger.warning("%s: circuit open, skip primary", label)
     else:
@@ -76,7 +94,9 @@ def generate_text(prompt: str, label: str = "llm") -> Tuple[str, str]:
                 raise
             _circuit_failures += 1
             if _circuit_failures >= settings.LLM_CIRCUIT_FAILURE_THRESHOLD:
-                _circuit_open_until = time.monotonic() + settings.LLM_CIRCUIT_COOLDOWN_SECONDS
+                _circuit_open_until = (
+                    time.monotonic() + settings.LLM_CIRCUIT_COOLDOWN_SECONDS
+                )
             logger.warning("%s: primary down (%s) -> fallback", label, e.__class__.__name__)
 
     for model_name in (settings.GEMINI_FALLBACK_MODEL, settings.GEMINI_FALLBACK_LITE_MODEL):
@@ -85,6 +105,8 @@ def generate_text(prompt: str, label: str = "llm") -> Tuple[str, str]:
             logger.info("%s: fallback %s", label, model_name)
             return text, model_name
         except Exception as e:
-            logger.warning("%s: fallback %s failed (%s)", label, model_name, e.__class__.__name__)
+            logger.warning(
+                "%s: fallback %s failed (%s)", label, model_name, e.__class__.__name__
+            )
 
     raise RuntimeError(f"All Gemini models failed for {label}")
