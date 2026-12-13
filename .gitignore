@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# PyCharm
+.idea/
+*.iml
+
+# Данные и кеш
+health_cache.db
+qdrant_storage/
+qdrant_data/
+
+# Секреты
+.env
+
+# Логи
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
