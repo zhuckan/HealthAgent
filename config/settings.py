@@ -15,9 +15,12 @@ EXA_API_KEY = os.getenv("EXA_API_KEY", "")
 QDRANT_URL = os.getenv("QDRANT_HOST", "http://localhost:6333")
 
 # --- Gemini models ---
+# Primary - быстрая модель для основных ответов
 GEMINI_PRIMARY_MODEL = os.getenv("GEMINI_PRIMARY_MODEL", "gemini-3.8-flash")
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash")
-GEMINI_FALLBACK_LITE_MODEL = os.getenv("GEMINI_FALLBACK_LITE_MODEL", "gemini-2.0-flash-lite")
+# Fallback - если primary исчерпал квоту, используем стабильную 2.5-flash
+GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
+# Fallback Lite - самая легкая и быстрая на случай, если и 2.5 не ответит
+GEMINI_FALLBACK_LITE_MODEL = os.getenv("GEMINI_FALLBACK_LITE_MODEL", "gemini-3-flash-preview")
 
 # --- LLM retry / fallback ---
 LLM_PRIMARY_RETRY_ATTEMPTS = int(os.getenv("LLM_PRIMARY_RETRY_ATTEMPTS", "1"))

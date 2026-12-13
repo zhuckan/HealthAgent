@@ -12,6 +12,7 @@ def parse_message(text: str, default_slot: str | None = None) -> dict:
         d, m, y = date_match.groups()
         y = int(y) + 2000 if len(y) == 2 else int(y)
         date_str = f"{y:04d}-{int(m):02d}-{int(d):02d}"
+        text = text.replace(date_match.group(0), "")  # Убираем дату из текста
     else:
         date_str = today_str()
 
@@ -21,10 +22,10 @@ def parse_message(text: str, default_slot: str | None = None) -> dict:
         if time_match
         else now_time_str()
     )
+    if time_match:
+        text = text.replace(time_match.group(0), "")  # Убираем время из текста
 
-    weight_match = re.search(
-        r"вес[:\s]+(\d+(?:[.,]\d+)?)\s*(?:кг|kg)?", text, re.IGNORECASE
-    )
+    weight_match = re.search(r"вес[:\s]+(\d+(?:[.,]\d+)?)\s*(?:кг|kg)?", text, re.IGNORECASE)
     if weight_match:
         weight = float(weight_match.group(1).replace(",", "."))
         period = "evening" if "вечер" in text.lower() else "morning"
@@ -34,17 +35,35 @@ def parse_message(text: str, default_slot: str | None = None) -> dict:
         }
 
     items = []
-    item_pattern = re.compile(
-        r'([а-яёa-z\s\-]+?)(?:\s+["«]([^"»]+)["»])?\s+(\d+(?:[.,]\d+)?)\s*(г|гр|грамм|шт)\b',
-        re.IGNORECASE,
-    )
-    for m in item_pattern.finditer(text):
-        name = m.group(1).strip()
-        brand = m.group(2).strip() if m.group(2) else None
-        qty = float(m.group(3).replace(",", "."))
-        unit = m.group(4).lower()
-        grams = qty if unit in ("г", "гр", "грамм") else None
-        items.append({"name": name, "brand": brand, "grams": grams})
+    # Разделяем по запятым или союзу "и"
+    chunks = re.split(r',|\s+и\s+', text)
+
+    for chunk in chunks:
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+
+        # Ищем граммы (150г, 150 гр, 150 грамм)
+        gram_match = re.search(r'(\d+(?:[.,]\d+)?)\s*(г|гр|грамм)\b', chunk, re.IGNORECASE)
+        # Ищем штуки (2 шт, 1 штука)
+        piece_match = re.search(r'(\d+)\s*(шт|штук|штуки)', chunk, re.IGNORECASE)
+
+        grams = None
+        count = 1
+
+        if gram_match:
+            grams = float(gram_match.group(1).replace(",", "."))
+            name = chunk.replace(gram_match.group(0), "").strip()
+        elif piece_match:
+            count = int(piece_match.group(1))
+            name = chunk.replace(piece_match.group(0), "").strip()
+        else:
+            name = chunk.strip()
+
+        # Очищаем имя от лишних слов
+        name = name.strip(" ,.")
+        if name:
+            items.append({"name": name, "brand": None, "grams": grams, "count": count})
 
     if items:
         return {

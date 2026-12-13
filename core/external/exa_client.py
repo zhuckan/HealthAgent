@@ -21,12 +21,13 @@ def _get_exa() -> Exa:
 def search_food_macros(name: str, brand: str | None = None) -> str | None:
     query = f"{brand + ' ' if brand else ''}{name} калорийность КБЖУ на 100 грамм"
     try:
-        results = _get_exa().search(
+        # ИСПРАВЛЕНО: используем search_and_contents вместо search
+        results = _get_exa().search_and_contents(
             query,
             type="auto",
             num_results=settings.EXA_NUM_RESULTS,
             include_domains=settings.EXA_TRUSTED_DOMAINS,
-            text=True,  # Получаем текст вместо highlights
+            text=True,
         )
     except Exception as e:
         logger.warning("Exa search failed: %s", e)
@@ -37,7 +38,7 @@ def search_food_macros(name: str, brand: str | None = None) -> str | None:
 
     texts = []
     for r in results.results:
-        snippet = getattr(r, "text", "")[:1000]  # Берем первые 1000 символов
+        snippet = getattr(r, "text", "")[:1000] if hasattr(r, "text") else ""
         if snippet:
             texts.append(f"--- {r.title} ({r.url}) ---\n{snippet}")
 

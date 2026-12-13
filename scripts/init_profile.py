@@ -37,7 +37,9 @@ def main():
     age = calculate_age(p["birthday"], p["start_date"])
     bmr = mifflin_st_jeor(p["sex"], p["start_weight_kg"], p["height_cm"], age)
     tdee = bmr * activity_multiplier(p["activity_level"])
-    target_kcal = int(tdee * 0.82)
+
+    # ЖЕСТКИЙ ЛИМИТ 1200 ККАЛ
+    target_kcal = 1200
 
     protein_g = round(p["start_weight_kg"] * 1.8, 1)
     fat_g = round(p["start_weight_kg"] * 0.8, 1)

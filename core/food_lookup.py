@@ -1,25 +1,28 @@
-"""Каскадный поиск КБЖУ: кеш -> OpenFoodFacts -> Exa+LLM -> None."""
+"""Каскадный поиск КБЖУ: кеш -> OpenFoodFacts -> Exa -> LLM-оценка."""
 import json
 import logging
 import re
 
-from config import settings
 from core.database import get_food_from_cache, save_food_to_cache
 from core.external import openfoodfacts
 from core.external.exa_client import search_food_macros
 from core.llm_client import generate_text
-from core.prompts import EXTRACT_MACROS_JSON
+from core.prompts import EXTRACT_MACROS_JSON, ESTIMATE_FOOD_JSON
 
 logger = logging.getLogger(__name__)
 
 
-def _macros_are_sane(kcal: float, protein: float, fat: float, carbs: float) -> bool:
-    return (
-        0 < kcal <= settings.MAX_KCAL_PER_100G
-        and 0 <= protein <= settings.MAX_MACRO_PER_100G
-        and 0 <= fat <= settings.MAX_MACRO_PER_100G
-        and 0 <= carbs <= settings.MAX_MACRO_PER_100G
-    )
+def _parse_json(raw: str) -> dict | None:
+    if not raw:
+        return None
+    raw = raw.strip().replace("```json", "").replace("```", "").strip()
+    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    if not match:
+        return None
+    try:
+        return json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
 
 
 def _extract_macros_with_llm(text: str, name: str, brand: str | None) -> dict | None:
@@ -27,114 +30,90 @@ def _extract_macros_with_llm(text: str, name: str, brand: str | None) -> dict | 
     prompt = EXTRACT_MACROS_JSON.format(name=name, brand=brand_part, text=text[:4000])
     try:
         raw, _ = generate_text(prompt, label="extract_macros")
+        data = _parse_json(raw)
+        if not data or "error" in data: return None
+
+        return {
+            "kcal": float(data["kcal"]), "protein": float(data["protein"]),
+            "fat": float(data["fat"]), "carbs": float(data["carbs"]),
+            "fiber": float(data.get("fiber") or 0),
+            "source": "exa_llm", "verified": 0,
+        }
     except Exception as e:
         logger.warning("LLM extract failed: %s", e)
         return None
 
-    if not raw:
-        return None
 
-    raw = raw.strip().replace("```json", "").replace("```", "").strip()
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
-    if not match:
-        return None
+def _estimate_food_with_llm(name: str, count: int) -> dict | None:
+    prompt = ESTIMATE_FOOD_JSON.format(name=name, count=count)
     try:
-        data = json.loads(match.group(0))
-    except json.JSONDecodeError:
+        raw, _ = generate_text(prompt, label="estimate_food")
+        data = _parse_json(raw)
+        if not data or "error" in data: return None
+
+        # LLM возвращает вес ОДНОЙ штуки и калории ВСЕХ штук
+        weight_per_piece = float(data["grams"])
+        total_grams = weight_per_piece * count
+        total_kcal = float(data["kcal"])
+
+        # Сохраняем в кеш пересчет на 100г, чтобы в следующий раз найти в кеше
+        per_100_factor = 100.0 / total_grams if total_grams > 0 else 0
+        save_food_to_cache(
+            name=name, brand=None,
+            kcal=total_kcal * per_100_factor,
+            protein=float(data["protein"]) * per_100_factor,
+            fat=float(data["fat"]) * per_100_factor,
+            carbs=float(data["carbs"]) * per_100_factor,
+            fiber=float(data.get("fiber") or 0) * per_100_factor,
+            source="llm_estimate", verified=0
+        )
+
+        return {
+            "name": name, "brand": None, "grams": total_grams,
+            "kcal": total_kcal, "protein": float(data["protein"]),
+            "fat": float(data["fat"]), "carbs": float(data["carbs"]),
+            "fiber": float(data.get("fiber") or 0)
+        }
+    except Exception as e:
+        logger.warning("LLM estimation failed: %s", e)
         return None
 
-    if "error" in data:
-        return None
 
-    try:
-        kcal = float(data["kcal"])
-        protein = float(data["protein"])
-        fat = float(data["fat"])
-        carbs = float(data["carbs"])
-        fiber = float(data.get("fiber") or 0)
-    except (KeyError, TypeError, ValueError):
-        return None
+def get_food_info(name: str, brand: str | None = None, grams: float | None = None, count: int = 1) -> dict | None:
+    """Возвращает инфу о продукте. Если нет граммовки, сам ее определяет."""
 
-    if not _macros_are_sane(kcal, protein, fat, carbs):
-        return None
-
-    return {
-        "kcal": kcal, "protein": protein, "fat": fat,
-        "carbs": carbs, "fiber": fiber,
-        "source": "exa_llm", "verified": 0,
-    }
-
-
-def _save_and_return(name: str, brand: str | None, food: dict) -> dict:
-    save_food_to_cache(
-        name=name,
-        brand=brand,
-        kcal=food["kcal"],
-        protein=food["protein"],
-        fat=food["fat"],
-        carbs=food["carbs"],
-        fiber=food.get("fiber") or 0,
-        source=food.get("source", "unknown"),
-        verified=int(food.get("verified") or 0),
-    )
-    return {
-        "name": name,
-        "brand": brand,
-        "kcal": food["kcal"],
-        "protein": food["protein"],
-        "fat": food["fat"],
-        "carbs": food["carbs"],
-        "fiber": food.get("fiber") or 0,
-    }
-
-
-def lookup_food(name: str, brand: str | None = None, barcode: str | None = None) -> dict | None:
-    if not name or not name.strip():
-        return None
-    name = name.strip()
-
-    # 1. Кеш
+    # 1. Ищем в кеше / интернете (там КБЖУ на 100г)
     cached = get_food_from_cache(name, brand)
-    if cached:
-        cached["name"] = name
-        if brand:
-            cached["brand"] = brand
-        return cached
-
-    # 2. Штрихкод
-    if barcode:
-        try:
-            found = openfoodfacts.search_by_barcode(barcode)
-        except Exception as e:
-            logger.warning("OFF barcode failed for %s: %s", name, e)
-            found = None
-        if found and _macros_are_sane(
-            found["kcal"], found["protein"], found["fat"], found["carbs"]
-        ):
-            return _save_and_return(name, brand, found)
-
-    # 3. OpenFoodFacts по имени
-    try:
+    if not cached:
         found = openfoodfacts.search_by_name(name, brand)
-    except Exception as e:
-        logger.warning("OFF name search failed for %s: %s", name, e)
-        found = None
-    if found and _macros_are_sane(
-        found["kcal"], found["protein"], found["fat"], found["carbs"]
-    ):
-        return _save_and_return(name, brand, found)
+        if not found:
+            text = search_food_macros(name, brand)
+            if text: found = _extract_macros_with_llm(text, name, brand)
 
-    # 4. Exa + LLM
-    try:
-        text = search_food_macros(name, brand)
-    except Exception as e:
-        logger.warning("Exa search failed for %s: %s", name, e)
-        text = None
-    if text:
-        found = _extract_macros_with_llm(text, name, brand)
         if found:
-            return _save_and_return(name, brand, found)
+            save_food_to_cache(name, brand, found["kcal"], found["protein"], found["fat"], found["carbs"],
+                               found["fiber"], found.get("source", "api"), 1)
+            cached = found
 
-    # 5. Ничего не нашли
-    logger.info("Food not found in any source: %s / %s", name, brand)
-    return None
+    if cached:
+        # Если нашли в базе (на 100г), но пользователь не дал граммы
+        if grams is None:
+            est = _estimate_food_with_llm(name, count)
+            if est:
+                return est
+            else:
+                grams = 100 * count  # fallback, если LLM упал
+        else:
+            # Граммы есть, считаем от базы на 100г
+            factor = grams / 100.0
+            return {
+                "name": name, "brand": brand, "grams": grams,
+                "kcal": (cached.get("kcal") or 0) * factor,
+                "protein": (cached.get("protein") or 0) * factor,
+                "fat": (cached.get("fat") or 0) * factor,
+                "carbs": (cached.get("carbs") or 0) * factor,
+                "fiber": (cached.get("fiber") or 0) * factor,
+            }
+
+    # Если вообще ничего не нашли (даже в интернете) — просим LLM угадать всё
+    return _estimate_food_with_llm(name, count)

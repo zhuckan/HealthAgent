@@ -31,8 +31,8 @@
   "bmr": 1280.2,
   "tdee_estimate": 1984.4,
   "tdee_adaptive": 1984.4,
-  "target_kcal": 1627,
+  "target_kcal": 1200,
   "target_protein_g": 102.6,
   "target_fat_g": 45.6,
-  "target_carbs_g": 201.5
+  "target_carbs_g": 94.8
 }

@@ -1,4 +1,4 @@
-# RedPill Health
+# Health Agent
 
 A local Telegram bot for weight and nutrition tracking.
 Single user, data stored in SQLite, semantic memory in Qdrant.
