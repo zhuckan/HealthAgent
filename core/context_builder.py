@@ -1,14 +1,14 @@
 """Собирает всё, что агент должен знать перед ответом."""
-import json
-from datetime import datetime, timedelta
+from datetime import timedelta
 
-from config import settings
 from core.database import get_conn
 from core.rag_memory import (
+    find_similar_chat,
     find_similar_foods,
     find_similar_meal_plans,
     find_similar_weights,
 )
+from core.time_utils import now, today_str
 from core.weight import ema, get_weights, trend_per_week
 
 
@@ -17,7 +17,7 @@ def build_context(
     slot: str | None = None,
     semantic_query: str | None = None,
 ) -> dict:
-    today = datetime.now().strftime("%Y-%m-%d")
+    today = today_str()
     conn = get_conn()
 
     rows = conn.execute(
@@ -33,9 +33,10 @@ def build_context(
     }
     today_slots = {r["slot"] for r in rows}
 
-    since7 = (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d")
+    since7 = (now() - timedelta(days=7)).strftime("%Y-%m-%d")
     rows7 = conn.execute(
-        "SELECT date, SUM(kcal) AS k, SUM(protein) AS p FROM food_log WHERE date>=? GROUP BY date",
+        "SELECT date, SUM(kcal) AS k, SUM(protein) AS p FROM food_log "
+        "WHERE date>=? GROUP BY date",
         (since7,),
     ).fetchall()
     avg_kcal_7d = round(sum(r["k"] for r in rows7) / max(len(rows7), 1), 0)
@@ -49,11 +50,11 @@ def build_context(
     ema14 = ema(weights_morning[-14:]) if len(weights_morning) >= 14 else ema(weights_morning)
     trend = trend_per_week(weights_morning[-14:])
 
-    # Семантическая память — что агент помнит похожего.
     query = semantic_query or slot or "приём пищи"
     similar_foods = find_similar_foods(query, limit=3)
     similar_weights = find_similar_weights("вес плато или скачок", limit=2)
     past_plans = find_similar_meal_plans("меню под мою цель", limit=2)
+    similar_chat = find_similar_chat(query, limit=2)
 
     return {
         "today": today,
@@ -76,20 +77,21 @@ def build_context(
         "similar_foods": similar_foods,
         "similar_weights": similar_weights,
         "past_meal_plans": past_plans,
+        "similar_chat": similar_chat,
         "profile": profile,
     }
 
 
 def format_semantic_context(ctx: dict) -> str:
-    """Форматирует семантическую память для вставки в промпт."""
     parts = []
 
     foods = ctx.get("similar_foods") or []
     if foods:
         parts.append("Похожие блюда из истории:")
         for f in foods:
-            parts.append(f"  - {f.get('date', '')} {f.get('slot', '')}: "
-                         f"{', '.join(i['name'] for i in f.get('items', []))}")
+            items = f.get("items") or []
+            names = ", ".join(i.get("name", "") for i in items if isinstance(i, dict))
+            parts.append(f"  - {f.get('date', '')} {f.get('slot', '')}: {names}")
 
     weights = ctx.get("similar_weights") or []
     if weights:
@@ -101,8 +103,17 @@ def format_semantic_context(ctx: dict) -> str:
     if plans:
         parts.append("Ранее предложенные меню:")
         for p in plans:
-            days = p.get("plan", {}).get("days", [])
+            days = (p.get("plan") or {}).get("days") or []
             if days:
                 parts.append(f"  - {days[0].get('date', '')} (статус: {p.get('status', '')})")
+
+    chats = ctx.get("similar_chat") or []
+    if chats:
+        parts.append("Похожие прошлые обсуждения:")
+        for c in chats:
+            u = (c.get("user_message") or "")[:80]
+            b = (c.get("bot_message") or "")[:120]
+            if u or b:
+                parts.append(f"  - «{u}» -> «{b}»")
 
     return "\n".join(parts) if parts else "Семантическая память пуста."

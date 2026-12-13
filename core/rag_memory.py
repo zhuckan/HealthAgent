@@ -1,11 +1,4 @@
-"""
-Semantic memory layer.
-
-SQLite (database.py) отвечает на точные вопросы: "сколько ккал вчера".
-Qdrant (этот модуль) отвечает на смысловые: "что я ела похожего на это".
-Если Qdrant недоступен — все функции молча возвращают пустой список,
-бот продолжает работать на SQLite.
-"""
+"""Семантическая память. При недоступном Qdrant молча отключается."""
 import logging
 import uuid
 from datetime import datetime
@@ -19,38 +12,53 @@ from config import settings
 
 logger = logging.getLogger(__name__)
 
-client = QdrantClient(url=settings.QDRANT_URL)
-_embedder = TextEmbedding(model_name="intfloat/multilingual-e5-large")
-
-VECTOR_SIZE = 1024
+_client: QdrantClient | None = None
+_embedder: TextEmbedding | None = None
+_rag_enabled = True
 
 COLL_FOOD = "food_memory"
 COLL_WEIGHT = "weight_memory"
 COLL_PLANS = "meal_plan_memory"
 COLL_CHAT = "chat_memory"
 
-_rag_enabled = True
+
+def _get_client() -> QdrantClient:
+    global _client
+    if _client is None:
+        _client = QdrantClient(url=settings.QDRANT_URL)
+    return _client
+
+
+def _get_embedder() -> TextEmbedding:
+    global _embedder
+    if _embedder is None:
+        # fastembed найдёт модель в ~/.cache/huggingface/hub/, повторно не скачает.
+        _embedder = TextEmbedding(model_name=settings.EMBEDDING_MODEL)
+    return _embedder
 
 
 def _embed(text: str) -> List[float]:
-    return list(_embedder.embed([text]))[0].tolist()
+    return list(_get_embedder().embed([text]))[0].tolist()
 
 
 def init_rag() -> bool:
-    """Создаёт коллекции. Если Qdrant недоступен — отключает RAG, не падает."""
     global _rag_enabled
     try:
+        client = _get_client()
         for name in (COLL_FOOD, COLL_WEIGHT, COLL_PLANS, COLL_CHAT):
             if not client.collection_exists(name):
                 client.create_collection(
                     collection_name=name,
-                    vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
+                    vectors_config=VectorParams(
+                        size=settings.VECTOR_SIZE,
+                        distance=Distance.COSINE,
+                    ),
                 )
                 logger.info("Created Qdrant collection %s", name)
         _rag_enabled = True
         return True
     except Exception as e:
-        logger.warning("RAG disabled (Qdrant not available): %s", e)
+        logger.warning("RAG disabled (Qdrant unavailable): %s", e)
         _rag_enabled = False
         return False
 
@@ -59,7 +67,7 @@ def _upsert(collection: str, text: str, payload: dict) -> None:
     if not _rag_enabled:
         return
     try:
-        client.upsert(
+        _get_client().upsert(
             collection_name=collection,
             points=[PointStruct(id=str(uuid.uuid4()), vector=_embed(text), payload=payload)],
         )
@@ -71,7 +79,7 @@ def _search(collection: str, query: str, limit: int) -> List[dict]:
     if not _rag_enabled:
         return []
     try:
-        result = client.query_points(
+        result = _get_client().query_points(
             collection_name=collection,
             query=_embed(query),
             limit=limit,
@@ -82,15 +90,7 @@ def _search(collection: str, query: str, limit: int) -> List[dict]:
         return []
 
 
-# --- Food memory ---
-
-def save_food_entry(
-    date: str,
-    time: str,
-    slot: str,
-    items: list[dict],
-    meal: dict,
-) -> None:
+def save_food_entry(date: str, time: str, slot: str, items: list[dict], meal: dict) -> None:
     summary = ", ".join(f"{i['name']} {i['grams']}г" for i in items)
     text = (
         f"{date} {time} {slot}: {summary}. "
@@ -107,15 +107,7 @@ def find_similar_foods(query: str, limit: int = 3) -> List[dict]:
     return _search(COLL_FOOD, query, limit)
 
 
-# --- Weight memory ---
-
-def save_weight_entry(
-    date: str,
-    time: str,
-    weight: float,
-    period: str,
-    context: dict | None = None,
-) -> None:
+def save_weight_entry(date: str, time: str, weight: float, period: str, context: dict | None = None) -> None:
     text = f"{date} {time} {period}: вес {weight} кг."
     _upsert(COLL_WEIGHT, text, {
         "date": date, "time": time, "weight": weight,
@@ -126,8 +118,6 @@ def save_weight_entry(
 def find_similar_weights(query: str, limit: int = 3) -> List[dict]:
     return _search(COLL_WEIGHT, query, limit)
 
-
-# --- Meal plans memory ---
 
 def save_meal_plan(plan: dict, status: str = "shown") -> None:
     text = "Меню на 3 дня. "
@@ -145,8 +135,6 @@ def save_meal_plan(plan: dict, status: str = "shown") -> None:
 def find_similar_meal_plans(query: str, limit: int = 3) -> List[dict]:
     return _search(COLL_PLANS, query, limit)
 
-
-# --- Chat memory ---
 
 def save_chat(user_message: str, bot_message: str) -> None:
     text = f"Пользователь: {user_message}. Ответ: {bot_message[:500]}"

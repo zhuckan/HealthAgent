@@ -9,11 +9,12 @@ logger = logging.getLogger(__name__)
 
 def generate_meal_plan(profile: dict, days: int = 3) -> dict:
     past_plans = find_similar_meal_plans("меню под мою цель", limit=3)
-    past_text = "\n".join(
-        f"- {p.get('plan', {}).get('days', [{}])[0].get('date', '')} "
-        f"(статус: {p.get('status', 'unknown')})"
-        for p in past_plans if p.get("plan")
-    ) or "нет"
+    past_lines = []
+    for p in past_plans:
+        day_list = (p.get("plan") or {}).get("days") or []
+        if day_list:
+            past_lines.append(f"- {day_list[0].get('date', '')} (статус: {p.get('status', 'unknown')})")
+    past_text = "\n".join(past_lines) or "нет"
 
     excluded = ", ".join(profile["allergies"] + profile["dislikes"])
     liked = ", ".join(profile["likes"])

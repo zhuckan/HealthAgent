@@ -36,7 +36,6 @@ def _is_transient(exc: BaseException) -> bool:
 
 
 def _invoke_model(model_name: str, prompt: str) -> str:
-    """Единая точка вызова Gemini с настройками из settings."""
     model = genai.GenerativeModel(model_name)
     cfg = genai.types.GenerationConfig(
         temperature=settings.LLM_TEMPERATURE,
@@ -77,7 +76,7 @@ def _invoke_fallback(prompt: str, model_name: str) -> str:
 
 
 def generate_text(prompt: str, label: str = "llm") -> Tuple[str, str]:
-    """Возвращает (текст, имя_модели). Пробует primary -> fallback -> fallback_lite."""
+    """Возвращает (текст, имя_модели). При полном провале — RuntimeError."""
     global _circuit_failures, _circuit_open_until
 
     if time.monotonic() < _circuit_open_until:
