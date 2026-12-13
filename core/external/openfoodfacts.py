@@ -8,6 +8,7 @@ from config import settings
 logger = logging.getLogger(__name__)
 
 _last_search_ts = 0.0
+_HEADERS = {"User-Agent": "RedPillHealthBot/1.0 (local personal use)"}
 
 
 def _parse_product(nutr: dict) -> dict | None:
@@ -47,6 +48,7 @@ def search_by_name(name: str, brand: str | None = None) -> dict | None:
                 "page_size": settings.OFF_PAGE_SIZE,
                 "fields": "product_name,brands,nutriments",
             },
+            headers=_HEADERS,
             timeout=settings.OFF_TIMEOUT_SECONDS,
         )
         r.raise_for_status()
@@ -68,6 +70,7 @@ def search_by_barcode(barcode: str) -> dict | None:
     try:
         r = requests.get(
             f"https://world.openfoodfacts.org/api/v2/product/{barcode}.json",
+            headers=_HEADERS,
             timeout=settings.OFF_TIMEOUT_SECONDS,
         )
         r.raise_for_status()

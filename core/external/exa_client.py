@@ -26,7 +26,7 @@ def search_food_macros(name: str, brand: str | None = None) -> str | None:
             type="auto",
             num_results=settings.EXA_NUM_RESULTS,
             include_domains=settings.EXA_TRUSTED_DOMAINS,
-            contents={"highlights": True},
+            text=True,  # Получаем текст вместо highlights
         )
     except Exception as e:
         logger.warning("Exa search failed: %s", e)
@@ -37,11 +37,7 @@ def search_food_macros(name: str, brand: str | None = None) -> str | None:
 
     texts = []
     for r in results.results:
-        snippet = ""
-        if getattr(r, "highlights", None):
-            snippet = r.highlights[0]
-        elif getattr(r, "text", None):
-            snippet = r.text[:500]
+        snippet = getattr(r, "text", "")[:1000]  # Берем первые 1000 символов
         if snippet:
             texts.append(f"--- {r.title} ({r.url}) ---\n{snippet}")
 
