@@ -1,9 +1,6 @@
 import json
-import google.generativeai as genai
-from config import settings
+from core.llm_client import generate_text
 
-genai.configure(api_key=settings.GEMINI_API_KEY)
-_llm = genai.GenerativeModel("gemini-3.5-flash")
 
 def generate_meal_plan(profile: dict, days: int = 3) -> dict:
     prompt = f"""Составь меню на {days} дня.
@@ -11,7 +8,7 @@ def generate_meal_plan(profile: dict, days: int = 3) -> dict:
 Исключить: {profile['allergies'] + profile['dislikes']}.
 Любит: {profile['likes']}.
 Время готовки: {profile['cook_time_pref']}.
-Белок распредели равномерно. Клетчатка ≥ 25 г/день.
+Белок распредели равномерно. Клетчатка не менее 25 г/день.
 
 Верни СТРОГО JSON:
 {{
@@ -25,9 +22,9 @@ def generate_meal_plan(profile: dict, days: int = 3) -> dict:
   "shopping_list": [{{"item":"...","grams":0}}]
 }}
 Только JSON, без markdown."""
-    resp = _llm.generate_content(prompt)
-    raw = resp.text.strip().replace("```json", "").replace("```", "")
     try:
+        raw, _ = generate_text(prompt, label="meal_planner")
+        raw = raw.strip().replace("```json", "").replace("```", "")
         return json.loads(raw)
-    except Exception:
-        return {"error": "Не удалось распарсить меню", "raw": raw}
+    except Exception as e:
+        return {"error": f"Не удалось собрать меню: {e}"}

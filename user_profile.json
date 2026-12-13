@@ -1,12 +1,12 @@
 {
   "name": "Sofiya",
   "sex": "female",
-  "age": 30,
+  "birthday": "1999-01-29",
   "height_cm": 161,
   "start_weight_kg": 57.0,
   "start_date": "2026-12-13",
   "target_weight_kg": 49.0,
-  "target_date": "2027-01-20",
+  "target_date": "2027-04-15",
   "goal_type": "cut",
   "activity_level": "moderate",
   "allergies": ["яблоко"],
@@ -18,11 +18,11 @@
   "budget": "middle",
   "timezone": "Europe/Moscow",
   "coach_tone": "warm",
-  "bmr": null,
-  "tdee_estimate": null,
-  "tdee_adaptive": null,
-  "target_kcal": null,
-  "target_protein_g": null,
-  "target_fat_g": null,
-  "target_carbs_g": null
+  "bmr": 1285,
+  "tdee_estimate": 1992,
+  "tdee_adaptive": 1992,
+  "target_kcal": 1633,
+  "target_protein_g": 102.6,
+  "target_fat_g": 45.6,
+  "target_carbs_g": 177.4
 }
